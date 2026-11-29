@@ -4,6 +4,8 @@ import { getSettings } from '../shared/settings.js';
 import { fmtDuration, fmtTime, fmtTimeSec, fmtMood, dayKey, dayBounds, fmtDay } from '../shared/format.js';
 import { renderTimelapse, pickMime } from './timelapse.js';
 import { getCameraStatus, requestCamera, dismissCameraBanner, IS_FIREFOX, CAMERA_UNBLOCK_HINT } from '../shared/camera.js';
+import { checkinFeatureWindow } from '../shared/checkins.js';
+import { pauseStats, scrollFeaturesForWindow } from '../shared/scroll.js';
 
 const $ = (s) => document.querySelector(s);
 const send = (msg) => chrome.runtime.sendMessage({ ...msg, target: 'background' });
@@ -101,6 +103,7 @@ async function loadDay(quiet = false) {
   // On the periodic live refresh, leave the detail panel alone unless something actually changed.
   const unchanged = quiet && prev && prev.session.id === view.selected.session.id && prev.frames.length === view.selected.frames.length && !!prev.session.endedAt === !!view.selected.session.endedAt;
   if (!unchanged) renderDetail(view.selected);
+  else if (view.selected.live) renderActivityPanel(view.selected);
 }
 
 function rescoreRows() {
@@ -282,17 +285,23 @@ async function renderDetail(row) {
     .sort((a, b) => b.value - a.value);
   renderBars($('#exprMix'), st.n ? items : [], 'No faces detected in this session.');
 
-  const sessionIds = row.members ? row.members.map((m) => m.session.id) : [s.id];
+  await renderActivityPanel(row);
+  if (view.selected?.session.id === s.id) renderThumbs(frames);
+}
+
+async function renderActivityPanel({ session: s, members }) {
+  const sessionIds = members ? members.map((m) => m.session.id) : [s.id];
   const [activity, checkins] = await Promise.all([
     Promise.all(sessionIds.map(db.activityForSession)).then((rows) => rows.flat()),
     Promise.all(sessionIds.map(db.checkinsForSession)).then((rows) => rows.flat()),
   ]);
+  if (view.selected?.session.id !== s.id) return;
   renderActivityChart($('#activityChart'), activity, s, checkins);
   $('#checkinLegend').hidden = !checkins.some((c) => c.ts <= Date.now());
   const scroll = activity.reduce((a, x) => a + x.scrollPx, 0), clicks = activity.reduce((a, x) => a + x.clicks, 0), keys = activity.reduce((a, x) => a + x.keys, 0);
   $('#activitySummary').textContent = activity.length ? `${Math.round(scroll).toLocaleString()} px scrolled · ${clicks} clicks · ${keys} keystrokes` : 'No activity recorded (content script not active on this site, or no input).';
 
-  renderThumbs(frames);
+  renderScrollPatterns(activity, s, checkins);
 }
 
 function renderMoodChart(container, frames, session, row, bands = null) {
@@ -490,17 +499,147 @@ function renderActivityChart(container, activity, session, checkins) {
     r.addEventListener('mouseleave', hideTooltip);
     svg.appendChild(r);
   });
+  addCheckinMarkers(svg, readyCheckins(checkins, t0, t1), (ts) => m.l + iw * (ts - t0) / (t1 - t0), m.t + 5);
+  container.appendChild(svg);
+}
+
+function readyCheckins(checkins, start, end) {
   const now = Date.now();
+  return checkins.filter((c) => c.ts <= now && c.promptedAt >= start && c.promptedAt <= end)
+    .sort((a, b) => a.promptedAt - b.promptedAt);
+}
+
+function checkinLabel(checkin) {
+  return `${fmtTimeSec(checkin.promptedAt)} · Check-in: ${checkin.dismissed ? 'dismissed' : checkin.attention}${checkin.wantStop ? ' · wanted to stop' : ''}`;
+}
+
+function addCheckinMarkers(svg, checkins, x, cy) {
   for (const checkin of checkins) {
-    if (checkin.ts > now || checkin.promptedAt < t0 || checkin.promptedAt > t1) continue;
-    const cx = m.l + iw * (checkin.promptedAt - t0) / (t1 - t0);
-    const marker = el('circle', { cx, cy: m.t + 5, r: 5, class: 'checkinMarker', tabindex: '0' });
-    const label = `${fmtTimeSec(checkin.promptedAt)} · Check-in: ${checkin.dismissed ? 'dismissed' : checkin.attention}${checkin.wantStop ? ' · wanted to stop' : ''}`;
+    const marker = el('circle', { cx: x(checkin.promptedAt), cy, r: 5, class: 'checkinMarker', tabindex: '0' });
+    const label = checkinLabel(checkin);
     marker.setAttribute('aria-label', label);
     marker.appendChild(el('title', {}, label));
     svg.appendChild(marker);
   }
-  container.appendChild(svg);
+}
+
+const SCROLL_MINUTE = 60000;
+const pauseText = (ms) => ms == null ? '—' : `${(ms / 1000).toFixed(2)}s`;
+const scrollRate = (count, duration) => count * SCROLL_MINUTE / duration;
+function directionText(down, up) {
+  const total = down - up;
+  if (!total) return '—';
+  const downPct = Math.round(100 * down / total);
+  return `${downPct}% down / ${100 - downPct}% up`;
+}
+
+function scrollCoverage(batches) {
+  const edges = batches.flatMap(({ start, end, row }) => {
+    const active = !!(row.scrollPx || row.clicks || row.keys);
+    return [{ ts: start, active, delta: 1 }, { ts: end, active, delta: -1 }];
+  }).sort((a, b) => a.ts - b.ts);
+  let active = 0, covered = 0, last = edges[0].ts, activeMs = 0, idleMs = 0;
+  for (const { ts, active: isActive, delta } of edges) {
+    if (active) activeMs += ts - last;
+    else if (covered) idleMs += ts - last;
+    covered += delta;
+    if (isActive) active += delta;
+    last = ts;
+  }
+  return { activeMs, idleMs };
+}
+
+function renderScrollPatterns(activity, session, checkins) {
+  const start = session.startedAt, end = session.endedAt || Date.now();
+  const batches = activity.filter((row) => row.visibility === 'visible' && row.focused && Number.isFinite(row.viewportDistance))
+    .map((row) => ({ row, start: Math.max(start, row.batchStartedAt), end: Math.min(end, row.ts) }))
+    .filter((batch) => batch.end > batch.start);
+  $('#scrollPatternsEmpty').hidden = !!batches.length;
+  $('#scrollPatternsData').hidden = !batches.length;
+  if (!batches.length) return;
+
+  const sum = (field) => batches.reduce((total, { row }) => total + row[field], 0);
+  const { activeMs, idleMs } = scrollCoverage(batches);
+  const recorded = activeMs + idleMs;
+  const { medianPauseMs, maxPauseMs } = pauseStats(batches.flatMap(({ row }) => row.interBurstPausesMs));
+  const stats = [
+    ['Distance', `${sum('viewportDistance').toFixed(1)} screens`],
+    ['Direction', directionText(sum('scrollDownPx'), sum('scrollUpPx'))],
+    ['Reversals / min', scrollRate(sum('reversals'), recorded).toFixed(1)],
+    ['Bursts / min', scrollRate(sum('burstCount'), recorded).toFixed(1)],
+    ['Pause · median / max', `${pauseText(medianPauseMs)} / ${pauseText(maxPauseMs)}`],
+    ['Active · idle · no data', `${fmtDuration(activeMs)} · ${fmtDuration(idleMs)} · ${fmtDuration(end - start - recorded)}`],
+  ];
+  $('#scrollStats').innerHTML = stats.map(([label, value]) => `<div>${label}<b>${value}</b></div>`).join('');
+  const visibleCheckins = readyCheckins(checkins, start, end);
+  renderScrollTrend($('#scrollTrend'), batches, start, end, visibleCheckins);
+
+  $('#scrollCheckins').hidden = !visibleCheckins.length;
+  $('#scrollCheckinRows').replaceChildren(...visibleCheckins.map((checkin) => {
+    const f = scrollFeaturesForWindow(activity, checkin.sessionId, ...checkinFeatureWindow(checkin));
+    const row = document.createElement('div');
+    row.className = 'scrollCheckin';
+    row.innerHTML = `<b>${esc(checkinLabel(checkin))}</b><span class="muted"></span>`;
+    row.lastElementChild.textContent = f.coveredBatches
+      ? `${f.viewportDistance.toFixed(1)} screens · ${directionText(f.scrollDownPx, f.scrollUpPx)} · ${f.reversals} reversals · ${f.burstCount} bursts (${pauseText(f.totalBurstMs)}) · pause median/max ${pauseText(f.medianPauseMs)} / ${pauseText(f.maxPauseMs)} · ${fmtDuration(f.foregroundMs)} recorded`
+      : 'No detailed scroll data in this window.';
+    return row;
+  }));
+}
+
+function renderScrollTrend(container, batches, start, end, checkins) {
+  const minutes = new Map();
+  for (const batch of batches) {
+    const minute = Math.floor((batch.end - start - 1) / SCROLL_MINUTE);
+    if (!minutes.has(minute)) minutes.set(minute, []);
+    minutes.get(minute).push(batch);
+  }
+  const points = [...minutes].sort(([a], [b]) => a - b).map(([minute, rows]) => {
+    const { activeMs, idleMs } = scrollCoverage(rows);
+    const bursts = rows.reduce((total, { row }) => total + row.burstCount, 0);
+    const { medianPauseMs } = pauseStats(rows.flatMap(({ row }) => row.interBurstPausesMs));
+    const binStart = start + minute * SCROLL_MINUTE;
+    const ts = (binStart + Math.min(end, binStart + SCROLL_MINUTE)) / 2;
+    return { minute, ts, burstRate: scrollRate(bursts, activeMs + idleMs), pause: medianPauseMs == null ? null : medianPauseMs / 1000 };
+  });
+  const W = Math.max(280, container.clientWidth), H = container.clientHeight || 190;
+  const left = 33, right = W - 15;
+  const x = (ts) => left + (right - left) * (ts - start) / (end - start);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': 'Skimming trend: burst rate and median pause per minute' });
+  for (const [field, cls, label, top] of [
+    ['burstRate', 'burstTrend', 'Bursts / minute', 15],
+    ['pause', 'pauseTrend', 'Median pause (s)', (H - 15) / 2],
+  ]) {
+    const graph = el('g', { class: cls });
+    const bottom = top + (H - 15) / 2 - 22, ceiling = top + 19;
+    const max = points.reduce((v, p) => Math.max(v, Math.ceil(p[field] ?? 0)), 1);
+    const y = (v) => bottom - (bottom - ceiling) * v / max;
+    graph.appendChild(el('text', { x: left, y: top + 11 }, label));
+    for (const v of [0, max]) {
+      graph.appendChild(el('line', { class: 'baseline', x1: left, x2: right, y1: y(v), y2: y(v) }));
+      graph.appendChild(el('text', { x: left - 5, y: y(v) + 4, 'text-anchor': 'end' }, fmtK(v)));
+    }
+    let previous = -2, path = '';
+    for (const p of points) {
+      if (p[field] == null) continue;
+      const cx = x(p.ts), cy = y(p[field]);
+      path += `${p.minute === previous + 1 ? 'L' : 'M'}${cx},${cy}`;
+      previous = p.minute;
+      const dot = el('circle', { class: 'trendPoint', cx, cy, r: 3 });
+      dot.appendChild(el('title', {}, `${fmtTime(start + p.minute * SCROLL_MINUTE)} · ${p[field].toFixed(2)} ${field === 'pause' ? 's median pause' : 'bursts / min'}`));
+      graph.appendChild(dot);
+    }
+    graph.prepend(el('path', { class: 'line', d: path }));
+    if (!path) graph.appendChild(el('text', { x: (left + right) / 2, y: (ceiling + bottom) / 2 + 4, 'text-anchor': 'middle' }, 'No pauses recorded'));
+    svg.appendChild(graph);
+  }
+  const ticks = timeTicks(start, end, Math.floor((right - left) / 85))
+    .filter((t) => x(t) >= left + 25 && x(t) <= right - 25);
+  for (const t of ticks.length ? ticks : [(start + end) / 2]) {
+    svg.appendChild(el('text', { x: x(t), y: H - 4, 'text-anchor': 'middle' }, fmtTime(ticks.length ? t : start)));
+  }
+  addCheckinMarkers(svg, checkins, x, 6);
+  container.replaceChildren(svg);
 }
 
 function setGalleryMode(mode) {

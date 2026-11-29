@@ -4,7 +4,6 @@ import puppeteer from 'puppeteer';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import assert from 'node:assert/strict';
 import { mockTrackedPage } from './tracked-page.mjs';
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(EXT, 'test', 'out');
@@ -200,6 +199,82 @@ try {
   await sleep(800);
   console.log('popup', await popup.evaluate(() => document.body.innerText.replace(/\n+/g, ' | ')));
   await popup.screenshot({ path: path.join(OUT, 'popup.png') });
+
+  await dash.bringToFront();
+  const fixtureDay = await dash.evaluate(async () => {
+    const db = await import(chrome.runtime.getURL('src/shared/db.js'));
+    const { dayKey } = await import(chrome.runtime.getURL('src/shared/format.js'));
+    const { activityBatch } = await import(chrome.runtime.getURL('src/shared/scroll.js'));
+    const date = new Date();
+    date.setDate(date.getDate() - 1);
+    date.setHours(14, 0, 0, 0);
+    const start = date.getTime(), minute = 60000;
+    const sessions = [
+      { id: 'scroll-a', domain: 'reddit.com', from: 0, to: 5 },
+      { id: 'scroll-b', domain: 'youtube.com', from: 6, to: 9 },
+      { id: 'scroll-legacy', domain: 'bsky.app', from: -45, to: -42 },
+    ];
+    const tx = (await db.openDB()).transaction(['sessions', 'activity', 'checkins'], 'readwrite');
+    const activity = tx.objectStore('activity');
+    for (const { id, domain, from, to } of sessions) {
+      tx.objectStore('sessions').put({ id, domain, startedAt: start + from * minute, endedAt: start + to * minute });
+    }
+    activity.add({ sessionId: 'scroll-legacy', ts: start - 44 * minute, scrollPx: 450, clicks: 1, keys: 0 });
+    const patterns = [
+      [0, 4, 650, -95, 2, 2300], [1, 8, 870, -130, 3, 380],
+      [3, 2, 280, -80, 2, 3300], [4, 3, 520, -50, 2, 1200],
+      [6, 7, 760, -80, 3, 520], [7, 5, 530, -190, 2, 1800], [8, 2, 240, -105, 2, 3100],
+    ];
+    for (const [offset, active, down, up, bursts, pause] of patterns) {
+      const sessionId = offset < 5 ? 'scroll-a' : 'scroll-b';
+      for (let batch = 0; batch < 12; batch++) {
+        const batchStartedAt = start + offset * minute + batch * 5000;
+        const scrolled = (batch * 5) % 12 < active;
+        activity.add(activityBatch({
+          ts: batchStartedAt + 5000, batchStartedAt, visibility: 'visible',
+          scrollDownPx: scrolled ? down : 0, scrollUpPx: scrolled ? up : 0,
+          viewportDistance: scrolled ? (down - up) / 750 : 0, reversals: scrolled ? 1 : 0,
+          burstDurationsMs: scrolled ? [145, 210, 125].slice(0, bursts) : [],
+          interBurstPausesMs: scrolled ? [pause + (batch % 4) * 110, 620].slice(0, bursts - 1) : [],
+          clicks: 0, keys: 0,
+        }, sessionId));
+      }
+    }
+    for (const [offset, attention, wantStop] of [[2, 'drifting', true], [4, 'engaged', null], [8, 'autopilot', true]]) {
+      const session = sessions[offset < 5 ? 0 : 1], promptedAt = start + offset * minute;
+      tx.objectStore('checkins').add({ sessionId: session.id, domain: session.domain, promptedAt,
+        ts: promptedAt + 2000, attention, wantStop, trigger: 'random', dismissed: false });
+    }
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    return dayKey(date);
+  });
+  await dash.goto(`chrome-extension://${extId}/src/dashboard/dashboard.html?day=${fixtureDay}&session=scroll-a`);
+  await dash.waitForSelector('#scrollPatternsData:not([hidden])');
+  assert.match(await dash.$eval('#scrollStats', (e) => e.innerText), /1m 25s · 2m 35s · 1m/);
+  assert.match(await dash.$eval('#scrollCheckinRows .scrollCheckin', (e) => e.innerText), /drifting.*14\.6 screens.*12 reversals.*32 bursts/s);
+
+  await dash.click('#listModeTabs [data-mode=groups]');
+  await dash.waitForFunction(() => document.querySelectorAll('#scrollTrend .checkinMarker').length === 3);
+  const patterns = await dash.evaluate(() => ({
+    summary: document.querySelector('#scrollStats').innerText,
+    trend: [...document.querySelectorAll('#scrollTrend .line')].map((line) => line.getAttribute('d')),
+    rows: [...document.querySelectorAll('#scrollCheckinRows .scrollCheckin')].map((e) => e.innerText),
+  }));
+  assert.match(patterns.summary, /Direction[\s\S]*% down \/ \d+% up/);
+  assert.match(patterns.summary, /2m 35s · 4m 25s · 2m/);
+  assert.ok(patterns.trend.every((line) => /L.*M/.test(line)), 'both series are broken at the missing minutes');
+  assert.equal(patterns.rows.length, 3);
+  assert.match(patterns.rows[2], /autopilot.*2m recorded/s);
+  await (await dash.$('#scrollPatterns')).screenshot({ path: path.join(OUT, 'scroll-patterns.png') });
+
+  await dash.goto(`chrome-extension://${extId}/src/dashboard/dashboard.html?day=${fixtureDay}&session=scroll-legacy`);
+  await dash.waitForFunction(() => document.querySelector('#activitySummary').textContent.includes('450 px scrolled'));
+  assert.match(await dash.$eval('#scrollPatternsEmpty', (e) => e.innerText), /No detailed scroll data/);
+  assert.equal(await dash.$eval('#scrollPatternsData', (e) => e.hidden), true);
+  console.log('PASS dashboard scroll patterns for sessions and grouped sittings, check-in windows, trend gaps, and legacy fallback');
 } finally {
   await browser.close();
 }
