@@ -4,8 +4,9 @@
 //   frames    { id, sessionId, ts, faceFound, score, box, expressions, mood, dominant, thumb:Blob|null, inferMs,
 //               screen:Blob|null, pageUrl, pageTitle }   (screen fields are filled in by the worker)
 //   activity  { id, sessionId, ts, scrollPx, clicks, keys }
+//   checkins  { id, ts, promptedAt, sessionId, domain, attention, wantStop, trigger, dismissed }
 const DB_NAME = 'doomscroll-happiness-monitor';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise = null;
 
 export function openDB() {
@@ -27,6 +28,11 @@ export function openDB() {
       if (!db.objectStoreNames.contains('activity')) {
         const a = db.createObjectStore('activity', { keyPath: 'id', autoIncrement: true });
         a.createIndex('sessionId', 'sessionId');
+      }
+      if (!db.objectStoreNames.contains('checkins')) {
+        const c = db.createObjectStore('checkins', { keyPath: 'id', autoIncrement: true });
+        c.createIndex('sessionId', 'sessionId');
+        c.createIndex('ts', 'ts');
       }
     };
     req.onsuccess = () => {
@@ -86,15 +92,17 @@ export async function deleteByIndex(store, index, query) {
 export async function deleteSession(sessionId) {
   await deleteByIndex('frames', 'sessionId', sessionId);
   await deleteByIndex('activity', 'sessionId', sessionId);
+  await deleteByIndex('checkins', 'sessionId', sessionId);
   await del('sessions', sessionId);
 }
 
 export async function clearAll() {
   const db = await openDB();
-  const tx = db.transaction(['sessions', 'frames', 'activity'], 'readwrite');
+  const tx = db.transaction(['sessions', 'frames', 'activity', 'checkins'], 'readwrite');
   tx.objectStore('sessions').clear();
   tx.objectStore('frames').clear();
   tx.objectStore('activity').clear();
+  tx.objectStore('checkins').clear();
   await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
 }
 
@@ -103,5 +111,6 @@ export function sessionsInRange(startMs, endMs) {
 }
 export const framesForSession = (sessionId) => getAllByIndex('frames', 'sessionId', sessionId);
 export const activityForSession = (sessionId) => getAllByIndex('activity', 'sessionId', sessionId);
+export const checkinsForSession = (sessionId) => getAllByIndex('checkins', 'sessionId', sessionId);
 export const openSessions = () => getAllByIndex('sessions', 'open', 1);
 export const framesInRange = (startMs, endMs) => getAllByIndex('frames', 'ts', IDBKeyRange.bound(startMs, endMs, false, true));

@@ -19,6 +19,13 @@ try {
   // ---- settings page: domains ----
   await page.goto(`chrome-extension://${extId}/src/settings/settings.html`, { waitUntil: 'load' });
   await sleep(500);
+  check(!(await page.$eval('#sCheckins', (e) => e.checked)) && (await page.$eval('#sCheckinInterval', (e) => e.value)) === '15', 'check-ins default to off with a 15 min interval');
+  await page.click('#sCheckins');
+  await page.$eval('#sCheckinInterval', (e) => { e.value = '12'; });
+  await page.click('#sSave');
+  await page.waitForFunction(() => document.querySelector('#sSaved').textContent === 'Saved.');
+  const { settings: checkinSettings } = await page.evaluate(() => chrome.storage.local.get('settings'));
+  check(checkinSettings.checkinsEnabled && checkinSettings.checkinIntervalMin === 12, 'check-in opt-in and frequency persisted');
   const chips = () => page.evaluate(() => [...document.querySelectorAll('#domainChips .chip')].map((c) => c.firstChild.textContent));
   check((await chips()).length === 10, 'settings shows 10 default chips');
   await page.type('#addDomainInput', 'news.ycombinator.com');

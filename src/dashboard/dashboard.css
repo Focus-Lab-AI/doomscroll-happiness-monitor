@@ -83,6 +83,17 @@ button.danger { color:var(--bad); }
 .chart .marker { fill:var(--s1); stroke:var(--surface); stroke-width:2; }
 .chart .col { fill:var(--s2); }
 .chart .col:hover { opacity:.8; }
+.chart .checkinMarker { fill:var(--s1); stroke:var(--surface); stroke-width:2; }
+#scrollPatterns { grid-column:1 / -1; min-width:0; border-top:1px solid var(--grid); }
+#scrollTrend { height:190px; }
+#scrollTrend .burstTrend { color:var(--s1); }
+#scrollTrend .pauseTrend { color:var(--s2); }
+#scrollTrend .line { stroke:currentColor; }
+#scrollTrend .trendPoint { fill:currentColor; }
+.scrollHint { margin-top:8px; }
+.scrollCheckin { display:flex; flex-wrap:wrap; gap:4px 14px; padding:6px 0; border-top:1px solid var(--grid); }
+.scrollCheckin b { min-width:205px; font-size:12px; font-weight:600; }
+.scrollCheckin .muted { color:var(--ink2); }
 .tooltip { position:fixed; z-index:10; pointer-events:none; background:var(--surface); color:var(--ink); border:1px solid var(--border); box-shadow:0 4px 16px rgba(0,0,0,.15); border-radius:8px; padding:8px 10px; font-size:12px; max-width:360px; }
 .tooltip img { display:block; width:120px; border-radius:4px; margin-top:6px; }
 .tooltip .imgs { display:flex; gap:6px; align-items:flex-start; }

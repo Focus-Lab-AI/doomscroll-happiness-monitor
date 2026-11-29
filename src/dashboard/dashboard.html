@@ -104,7 +104,22 @@
         <h3>Activity <span class="muted">scroll px per minute</span></h3>
         <div class="chart small" id="activityChart"></div>
         <div class="muted" id="activitySummary"></div>
+        <div class="muted" id="checkinLegend" hidden>Dots mark when browsing check-ins appeared.</div>
       </div>
+      <section id="scrollPatterns" aria-labelledby="scrollPatternsTitle">
+        <h3 id="scrollPatternsTitle">Scroll patterns</h3>
+        <div id="scrollPatternsEmpty" class="muted">No detailed scroll data for this selection.</div>
+        <div id="scrollPatternsData" hidden>
+          <div id="scrollStats" class="detailStats"></div>
+          <div class="muted scrollHint">Rates use recorded time. Idle means no recorded input; no data can include time between sessions.</div>
+          <h3>Skimming trend <span class="muted">per minute · dots mark check-ins</span></h3>
+          <div id="scrollTrend" class="chart"></div>
+          <div id="scrollCheckins" hidden>
+            <h3>Check-ins <span class="muted">scroll activity in the 2 minutes before each prompt</span></h3>
+            <div id="scrollCheckinRows"></div>
+          </div>
+        </div>
+      </section>
     </div>
     <div class="galleryHead">
       <h3>Frames <span class="muted" id="thumbsNote"></span></h3>

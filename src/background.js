@@ -2,6 +2,8 @@
 // opens/closes sessions, and drives the offscreen page that owns the webcam + emotion model.
 import { getSettings, saveSettings, hostnameFromUrl, matchTracked, normalizeDomain, DEFAULT_DOMAINS } from './shared/settings.js';
 import * as db from './shared/db.js';
+import { handleCheckin, nextCheckin, resetCheckinTimer } from './checkin-scheduler.js';
+import { activityBatch } from './shared/scroll.js';
 
 const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
 // Firefox has neither chrome.offscreen nor chrome.action: the capture page runs in a small
@@ -17,6 +19,11 @@ async function getState() {
 const setState = (state) => chrome.storage.session.set({ state });
 
 // ---------- event wiring ----------
+let lastFocusChange = 0;
+function reevaluateFocus(reason) {
+  lastFocusChange = Date.now();
+  evaluate(reason);
+}
 chrome.runtime.onInstalled.addListener(async () => {
   await closeDanglingSessions();
   await syncCustomContentScripts();
@@ -28,10 +35,10 @@ chrome.runtime.onStartup.addListener(async () => {
   chrome.alarms.create('heartbeat', { periodInMinutes: 1 });
   evaluate('startup');
 });
-chrome.tabs.onActivated.addListener(() => evaluate('tab-activated'));
+chrome.tabs.onActivated.addListener(() => reevaluateFocus('tab-activated'));
 chrome.tabs.onUpdated.addListener((_id, info) => { if (info.url || info.status === 'complete') evaluate('tab-updated'); });
 chrome.tabs.onRemoved.addListener(() => evaluate('tab-removed'));
-chrome.windows.onFocusChanged.addListener(() => evaluate('window-focus'));
+chrome.windows.onFocusChanged.addListener(() => reevaluateFocus('window-focus'));
 chrome.idle.onStateChanged.addListener(() => evaluate('idle'));
 chrome.alarms.onAlarm.addListener((a) => evaluate('alarm:' + a.name));
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -39,6 +46,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const s = changes.settings.newValue || {};
     chrome.idle.setDetectionInterval(Math.max(15, s.idleSeconds || 60));
     syncCustomContentScripts();
+    if (changes.settings.oldValue?.checkinsEnabled && (!s.checkinsEnabled || !s.enabled)) {
+      enqueue(resetCheckinTimer).catch((e) => console.error('[dhm] check-in reset failed', e));
+    }
     evaluate('settings-changed');
   }
 });
@@ -98,15 +108,24 @@ async function handleMessage(msg, sender) {
       return;
     }
     case 'activity': {
-      const state = await getState();
-      const cur = state.current;
-      if (!cur || !sender.tab) return;
-      const host = hostnameFromUrl(sender.tab.url);
-      const settings = await getSettings();
-      if (sender.tab.id !== cur.tabId && matchTracked(host, settings.trackedDomains) !== cur.domain) return;
-      await db.add('activity', { sessionId: cur.sessionId, ts: msg.ts, scrollPx: msg.scrollPx | 0, clicks: msg.clicks | 0, keys: msg.keys | 0 });
-      return;
+      return enqueue(async () => {
+        const context = await foregroundSession(sender);
+        if (!context) return;
+        const { current, settings } = context;
+        const batch = activityBatch(msg, current.sessionId);
+        if (!batch || batch.batchStartedAt < Math.max(current.startedAt, lastFocusChange)) return;
+        await db.add('activity', batch);
+        return { checkin: await nextCheckin(current, settings, Math.min(5000, batch.ts - batch.batchStartedAt)) };
+      });
     }
+    case 'checkin-shown':
+    case 'checkin-answer':
+    case 'checkin-stop':
+    case 'checkin-close':
+      return enqueue(async () => {
+        const context = msg.type === 'checkin-shown' ? await foregroundSession(sender) : null;
+        return handleCheckin(msg, sender, context?.settings.checkinsEnabled ? context.current.sessionId : null);
+      });
     case 'get-status': {
       const [settings, state, sess, local] = await Promise.all([
         getSettings(), getState(), chrome.storage.session.get('lastFrame'), chrome.storage.local.get(['cameraError', 'modelInfo']),
@@ -130,9 +149,13 @@ async function handleMessage(msg, sender) {
 
 // ---------- core loop ----------
 let chain = Promise.resolve();
+function enqueue(fn) {
+  const result = chain.then(fn);
+  chain = result.catch(() => {});
+  return result;
+}
 function evaluate(reason) {
-  chain = chain.then(() => _evaluate(reason)).catch((e) => console.error('[dhm] evaluate failed', reason, e));
-  return chain;
+  return enqueue(() => _evaluate(reason)).catch((e) => console.error('[dhm] evaluate failed', reason, e));
 }
 
 async function _evaluate(reason) {
@@ -183,6 +206,7 @@ async function _evaluate(reason) {
 }
 
 // Answering the camera prompt focuses Firefox's capture window; the user is still on the tracked tab.
+let lastFocusedNormalWindowId;
 async function captureWindowFocused() {
   if (captureWindowId == null) return false;
   const win = await chrome.windows.get(captureWindowId).catch(() => null);
@@ -192,12 +216,26 @@ async function captureWindowFocused() {
 async function getFocusedActiveTab() {
   try {
     const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-    if (!win || (!win.focused && !(await captureWindowFocused()))) return null;
-    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+    if (win?.type === 'normal' && win.focused) lastFocusedNormalWindowId = win.id;
+    else if (!(await captureWindowFocused())) return null;
+    // Firefox can return the focused popup despite the normal-window filter.
+    const windowId = win?.type === 'normal' ? win.id : lastFocusedNormalWindowId;
+    if (windowId == null) return null;
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
     return tab || null;
   } catch {
     return null;
   }
+}
+
+async function foregroundSession(sender) {
+  const { current, awaySince } = await getState();
+  if (!current || awaySince || sender.frameId !== 0 || sender.tab?.id !== current.tabId) return;
+  const settings = await getSettings();
+  if (!settings.enabled) return;
+  const tab = await getFocusedActiveTab();
+  if (tab?.id !== current.tabId || matchTracked(hostnameFromUrl(tab.url), settings.trackedDomains) !== current.domain) return;
+  return { current, settings };
 }
 
 async function startSession(state, domain, tab, settings, now) {
@@ -240,8 +278,11 @@ async function closeDanglingSessions() {
   const open = await db.openSessions().catch(() => []);
   const { minSessionMs } = await getSettings();
   for (const s of open) {
-    const frames = await db.framesForSession(s.id);
-    const last = frames.reduce((m, f) => Math.max(m, f.ts), s.startedAt);
+    const [frames, activity, checkins] = await Promise.all([
+      db.framesForSession(s.id), db.activityForSession(s.id), db.checkinsForSession(s.id),
+    ]);
+    const lastSample = (rows, start) => rows.reduce((latest, row) => Math.max(latest, row.promptedAt ?? row.ts), start);
+    const last = lastSample(checkins, lastSample(activity, lastSample(frames, s.startedAt)));
     if (last - s.startedAt < Math.max(5000, minSessionMs || 0)) { await db.deleteSession(s.id); continue; }
     s.endedAt = last;
     delete s.open;
@@ -257,7 +298,7 @@ let captureHostReady = null;
 let refocusWindowId = null;
 async function rememberFocusedWindow() {
   const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
-  if (win?.focused) refocusWindowId = win.id;
+  if (win?.type === 'normal' && win.focused) refocusWindowId = win.id;
 }
 // Minimizes the capture window and gives focus back to the browser window the user was in.
 async function hideCaptureWindow(windowId) {

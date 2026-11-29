@@ -35,6 +35,8 @@ try {
         await m.add('frames', { sessionId: id, ts: sess.startedAt + f * 3000, faceFound: true, score: 0.9, box: { x: 1, y: 2, w: 3, h: 4 }, expressions: { happy: 0.5, sad: 0.1 }, mood: 0.4, dominant: 'happy', thumb, screen, inferMs: 12, pageUrl: 'https://reddit.com/x', pageTitle: 'p' + f });
       }
       for (let a = 0; a < 5; a++) await m.add('activity', { sessionId: id, ts: sess.startedAt + a * 10000, scrollPx: a * 100, clicks: a, keys: 0 });
+      await m.add('checkins', { sessionId: id, domain: sess.domain, promptedAt: sess.startedAt + 60000,
+        ts: sess.startedAt + 62000, attention: 'drifting', dismissed: false, wantStop: true, trigger: 'random' });
     }
   });
 
@@ -46,10 +48,13 @@ try {
     for (const s of sessions) for (const { id, thumb, screen, ...f } of await m.framesForSession(s.id)) frames.push({ ...f, thumb: await hex(thumb), screen: await hex(screen) });
     const activity = [];
     for (const s of sessions) for (const { id, ...a } of await m.activityForSession(s.id)) activity.push(a);
-    return { sessions, frames, activity };
+    const checkins = [];
+    for (const s of sessions) for (const { id, ...c } of await m.checkinsForSession(s.id)) checkins.push(c);
+    return { sessions, frames, activity, checkins };
   });
   const before = await snapshot();
   check(before.frames.length === 160 && before.activity.length === 20, 'seeded 160 frames, 20 activity rows');
+  check(before.checkins.length === 4, 'seeded four check-ins');
 
   // Export through the button (no save picker -> download path), reading the bytes back out of the page.
   const file = path.join(tmp, 'test.dhmbak');
@@ -115,6 +120,7 @@ try {
   check(/Imported 0 sessions, 0 frames/.test(st) && /4 sessions already here were skipped/.test(st), 're-import skips existing: ' + st);
   const again = await snapshot();
   check(again.frames.length === 161 && again.sessions.length === 5, 'no duplicates, local session kept');
+  check(again.checkins.length === 4, 'check-ins are restored and deduplicated with their sessions');
   check((await page.evaluate(() => chrome.storage.local.get('settings'))).settings.captureIntervalMs === 7000, 'existing settings not overwritten');
 
   // Truncated and foreign files.

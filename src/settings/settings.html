@@ -74,6 +74,12 @@
         <label class="check"><input type="checkbox" id="sSignals"> Face signals (MediaPipe landmarks: blinks, gaze, head movement and facial activity)</label>
       </div>
       <div class="muted">face-api (tiny detector + expression net) always runs; it provides the face box. All models run locally on this machine.</div>
+      <h3>Browsing check-ins</h3>
+      <div class="row3">
+        <label class="check"><input type="checkbox" id="sCheckins"> Show one-tap check-ins on tracked sites</label>
+        <label>Ask about every <input type="number" id="sCheckinInterval" min="1" max="120" step="1"> min</label>
+      </div>
+      <div class="muted">Optional, stored locally. Timing varies, with one extra check-in when you reach the long-sitting threshold set in Insights.</div>
       <div class="actions"><button class="primary" id="sSave">Save</button><span id="sSaved" class="muted"></span></div>
     </div>
   </section>
