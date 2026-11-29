@@ -3,6 +3,7 @@ export const DEFAULT_DOMAINS = [
   'youtube.com', 'twitter.com', 'x.com', 'reddit.com', 'instagram.com',
   'tiktok.com', 'facebook.com', 'threads.net', 'linkedin.com', 'bsky.app',
 ];
+export const DEFAULT_SITTING = { doomMin: 30, gapMin: 10 };
 
 export const DEFAULT_SETTINGS = {
   enabled: true,
@@ -18,6 +19,8 @@ export const DEFAULT_SETTINGS = {
   graceMs: 30000,            // time away from a tracked site before the session is closed
   minSessionMs: 60000,       // shorter visits are discarded (frames deleted) when they end
   idleSeconds: 60,           // no input for this long -> treated as away
+  checkinsEnabled: false,
+  checkinIntervalMin: 15,
 };
 
 export async function getSettings() {

@@ -141,6 +141,8 @@ async function loadForm() {
   $('#sHse').checked = s.useHsemotion;
   $('#sMoodSource').value = s.moodSource;
   $('#sSignals').checked = s.signals;
+  $('#sCheckins').checked = s.checkinsEnabled;
+  $('#sCheckinInterval').value = s.checkinIntervalMin;
   const { screenError } = await chrome.storage.local.get('screenError');
   $('#screenInfo').textContent = screenError
     ? `Last screenshot error (${fmtTime(screenError.ts)}): ${screenError.message}`
@@ -160,6 +162,8 @@ async function saveForm() {
     useHsemotion: $('#sHse').checked,
     moodSource: $('#sMoodSource').value,
     signals: $('#sSignals').checked,
+    checkinsEnabled: $('#sCheckins').checked,
+    checkinIntervalMin: Math.round(Math.min(120, Math.max(1, Number($('#sCheckinInterval').value) || 15))),
   });
   $('#sSaved').textContent = 'Saved.';
   setTimeout(() => { $('#sSaved').textContent = ''; }, 2000);
@@ -179,7 +183,8 @@ async function exportJson() {
   for (const s of sessions) {
     const frames = (await db.framesForSession(s.id)).map(({ thumb, screen, ...f }) => f);
     const activity = await db.activityForSession(s.id);
-    out.sessions.push({ ...s, frames, activity });
+    const checkins = await db.checkinsForSession(s.id);
+    out.sessions.push({ ...s, frames, activity, checkins });
   }
   const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
   const a = document.createElement('a');
@@ -230,6 +235,7 @@ function importFromFile(e) {
   return withBackupLock(async () => {
     const r = await importBackup(file, ({ done, total }) => backupStatus(`Importing… ${mb(done)} / ${mb(total)}`));
     const bits = [`Imported ${r.sessions} sessions, ${r.frames} frames`];
+    if (r.checkins) bits.push(`${r.checkins} check-ins`);
     if (r.skippedSessions) bits.push(`${r.skippedSessions} sessions already here were skipped`);
     if (r.settingsRestored) bits.push('settings restored');
     if (!r.complete) bits.push('WARNING: the file ended early, so the backup is incomplete');

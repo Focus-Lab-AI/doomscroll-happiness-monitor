@@ -3,13 +3,13 @@
 // File layout: the magic line, then records back to back. Each record is
 //   4-byte big-endian header length | header JSON (UTF-8) | blob bytes
 // where the header is { t, v, blobs: [[field, size, mimeType], ...] } and the blob bytes follow in that order.
-// Record types (t): meta, settings, sessions, frames, activity, end. Sessions come before frames and activity.
+// Record types (t): meta, settings, sessions, frames, activity, checkins, end. Sessions come before their dependent rows.
 //
 // Nothing here is Chrome-specific, so the same file can be read by a Firefox build of the extension.
 import * as db from './db.js';
 
 const MAGIC = 'DHMBAK1\n';
-const STORES = ['sessions', 'frames', 'activity'];
+const STORES = ['sessions', 'frames', 'activity', 'checkins'];
 const PAGE = 200;                    // records read from IndexedDB per request while exporting
 const BATCH_BYTES = 24 * 1024 * 1024; // image bytes written per transaction while importing
 const BATCH_RECORDS = 500;
@@ -130,13 +130,13 @@ async function writeBatch(batch) {
 }
 
 // Merges a backup file into this browser's data. Sessions that already exist here (same id) are left alone,
-// along with their frames, so importing the same file twice does not duplicate anything. Frames and activity
-// get fresh ids, so they never collide with rows recorded here. Settings are restored only if none are saved yet.
+// along with their dependent rows, so importing the same file twice does not duplicate anything. Dependent rows
+// get fresh ids to avoid collisions. Settings are restored only if none are saved yet.
 export async function importBackup(file, onProgress) {
   const existing = new Set((await db.getAll('sessions')).map((s) => s.id));
   const imported = new Set();
-  const openEnd = new Map(); // sessions that were still open when exported -> last frame time
-  const result = { sessions: 0, frames: 0, activity: 0, skippedSessions: 0, settingsRestored: false, complete: false, exportedAt: null };
+  const openEnd = new Map(); // sessions that were still open when exported -> last observed time
+  const result = { sessions: 0, frames: 0, activity: 0, checkins: 0, skippedSessions: 0, settingsRestored: false, complete: false, exportedAt: null };
   let batch = [];
   let batchBytes = 0;
   const flush = async () => { await writeBatch(batch); batch = []; batchBytes = 0; };
@@ -154,9 +154,10 @@ export async function importBackup(file, onProgress) {
       imported.add(v.id);
       batch.push({ store: 'sessions', value: v });
       result.sessions++;
-    } else if (t === 'frames' || t === 'activity') {
+    } else if (t === 'frames' || t === 'activity' || t === 'checkins') {
       if (!imported.has(v.sessionId)) continue;
-      if (openEnd.has(v.sessionId) && v.ts > openEnd.get(v.sessionId)) openEnd.set(v.sessionId, v.ts);
+      const observedAt = t === 'checkins' ? v.promptedAt : v.ts;
+      if (openEnd.has(v.sessionId) && observedAt > openEnd.get(v.sessionId)) openEnd.set(v.sessionId, observedAt);
       delete v.id;
       batch.push({ store: t, value: v });
       batchBytes += blobBytes;

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mockTrackedPage } from './tracked-page.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXT = path.join(ROOT, 'test', 'out', 'firefox-ext');
 const PORT = 8766;
@@ -44,15 +45,16 @@ const browser = await puppeteer.launch({
   browser: 'firefox',
   ...(process.env.FIREFOX_BIN ? { executablePath: process.env.FIREFOX_BIN } : {}),
   headless: !process.env.HEADFUL,
-  extraPrefsFirefox: { 'media.navigator.streams.fake': true },
+  extraPrefsFirefox: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true },
 });
 let ok = false;
 try {
   await browser.installExtension(EXT);
   const ready = await until((r) => r.origin, 20000);
   if (!ready) throw new Error('background page never reported');
-  await browser.defaultBrowserContext().overridePermissions(ready.origin, ['camera']);
   const page = (await browser.pages())[0];
+  page.on('pageerror', (e) => console.log('[tracked page error]', e.message));
+  await mockTrackedPage(page);
   await page.goto('https://www.youtube.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => console.log('yt nav', e.message));
   const during = await until((r) => r.frames >= 3 && r.capture[0]?.state === 'minimized', 60000);
   console.log('during', JSON.stringify(during));

@@ -282,10 +282,13 @@ async function renderDetail(row) {
     .sort((a, b) => b.value - a.value);
   renderBars($('#exprMix'), st.n ? items : [], 'No faces detected in this session.');
 
-  const activity = row.members
-    ? (await Promise.all(row.members.map((m) => db.activityForSession(m.session.id)))).flat()
-    : await db.activityForSession(s.id);
-  renderActivityChart($('#activityChart'), activity, s, row);
+  const sessionIds = row.members ? row.members.map((m) => m.session.id) : [s.id];
+  const [activity, checkins] = await Promise.all([
+    Promise.all(sessionIds.map(db.activityForSession)).then((rows) => rows.flat()),
+    Promise.all(sessionIds.map(db.checkinsForSession)).then((rows) => rows.flat()),
+  ]);
+  renderActivityChart($('#activityChart'), activity, s, checkins);
+  $('#checkinLegend').hidden = !checkins.some((c) => c.ts <= Date.now());
   const scroll = activity.reduce((a, x) => a + x.scrollPx, 0), clicks = activity.reduce((a, x) => a + x.clicks, 0), keys = activity.reduce((a, x) => a + x.keys, 0);
   $('#activitySummary').textContent = activity.length ? `${Math.round(scroll).toLocaleString()} px scrolled · ${clicks} clicks · ${keys} keystrokes` : 'No activity recorded (content script not active on this site, or no input).';
 
@@ -457,7 +460,7 @@ function renderMiniLine(container, pts, session, def) {
   container.appendChild(svg);
 }
 
-function renderActivityChart(container, activity, session, row) {
+function renderActivityChart(container, activity, session, checkins) {
   clearChart(container);
   const W = Math.max(280, container.clientWidth), H = container.clientHeight || 140;
   const m = { l: 40, r: 8, t: 8, b: 22 };
@@ -476,7 +479,7 @@ function renderActivityChart(container, activity, session, row) {
   svg.appendChild(g);
   svg.appendChild(el('line', { class: 'baseline', x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b }));
   for (const t of timeTicks(t0, t1, Math.floor(iw / 80))) svg.appendChild(el('text', { x: m.l + iw * (t - t0) / (t1 - t0), y: H - 6, 'text-anchor': 'middle' }, fmtTime(t)));
-  if (!activity.length) { svg.appendChild(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle' }, 'No activity data')); container.appendChild(svg); return; }
+  if (!activity.length) svg.appendChild(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle' }, 'No activity data'));
   buckets.forEach((v, i) => {
     if (!v) return;
     const r = el('rect', { class: 'col', x: x(i) + 1, y: y(v), width: bw, height: Math.max(1, H - m.b - y(v)), rx: 2 });
@@ -484,6 +487,16 @@ function renderActivityChart(container, activity, session, row) {
     r.addEventListener('mouseleave', hideTooltip);
     svg.appendChild(r);
   });
+  const now = Date.now();
+  for (const checkin of checkins) {
+    if (checkin.ts > now || checkin.promptedAt < t0 || checkin.promptedAt > t1) continue;
+    const cx = m.l + iw * (checkin.promptedAt - t0) / (t1 - t0);
+    const marker = el('circle', { cx, cy: m.t + 5, r: 5, class: 'checkinMarker', tabindex: '0' });
+    const label = `${fmtTimeSec(checkin.promptedAt)} · Check-in: ${checkin.dismissed ? 'dismissed' : checkin.attention}${checkin.wantStop ? ' · wanted to stop' : ''}`;
+    marker.setAttribute('aria-label', label);
+    marker.appendChild(el('title', {}, label));
+    svg.appendChild(marker);
+  }
   container.appendChild(svg);
 }
 

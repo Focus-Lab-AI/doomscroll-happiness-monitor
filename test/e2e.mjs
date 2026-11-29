@@ -3,6 +3,8 @@
 import puppeteer from 'puppeteer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { mockTrackedPage } from './tracked-page.mjs';
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(EXT, 'test', 'out');
 import fs from 'node:fs'; fs.mkdirSync(OUT, { recursive: true });
@@ -23,25 +25,40 @@ try {
   console.log('extension id', extId);
   worker.on('console', (m) => console.log('[sw]', m.text()));
 
-  // chrome.idle reflects real OS input, which a headless test cannot produce: raise the threshold.
-  await worker.evaluate(async () => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...(settings || {}), idleSeconds: 86400, minSessionMs: 5000 } }); });
-
   // Grant camera by touching getUserMedia from an extension page (fake UI auto-accepts).
   const dash = await browser.newPage();
   dash.on('console', (m) => console.log('[dash]', m.text()));
   dash.on('pageerror', (e) => console.log('[dash ERROR]', e.message));
   await dash.goto(`chrome-extension://${extId}/src/dashboard/dashboard.html`, { waitUntil: 'load' });
+  // chrome.idle reflects real OS input, which a headless test cannot produce: raise the threshold.
+  await dash.evaluate(async () => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...(settings || {}), idleSeconds: 86400, minSessionMs: 5000, checkinsEnabled: true, doomMin: 0 } }); });
   await dash.evaluate(async () => { const s = await navigator.mediaDevices.getUserMedia({ video: true }); s.getTracks().forEach((t) => t.stop()); });
   console.log('camera permission', await dash.evaluate(async () => (await navigator.permissions.query({ name: 'camera' })).state));
 
   // Visit a tracked site in a new active tab.
   const yt = await browser.newPage();
+  await mockTrackedPage(yt);
   await yt.goto('https://www.youtube.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => console.log('yt nav', e.message));
   await yt.bringToFront();
   await sleep(1500);
   const ytTab = await worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id);
   console.log('cs injected (isolated world)', JSON.stringify(await worker.evaluate(async (tabId) => { try { const r = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => !!window.__dhmActivity }); return r.map((x) => x.result); } catch (e) { return 'ERR ' + e.message; } }, ytTab)));
   await yt.evaluate(() => { document.body.click(); document.body.click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })); });
+  const prompt = '[data-dhm-checkin]';
+  await yt.waitForSelector(prompt, { visible: true, timeout: 25000 });
+  await yt.focus('#feed-anchor');
+  for (let i = 0; i < 3; i++) await yt.keyboard.press('Tab');
+  await yt.keyboard.press('Enter');
+  await yt.keyboard.press('Enter');
+  await yt.keyboard.press('Escape');
+  await yt.waitForSelector(prompt, { hidden: true });
+  const runScroll = () => yt.evaluate(async () => {
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    scrollTo(0, 400); await wait(55);
+    scrollTo(0, 220); await wait(275);
+    scrollTo(0, 320);
+  });
+  await runScroll();
   await sleep(18000);
 
   console.log('worker view', JSON.stringify(await worker.evaluate(async () => {
@@ -67,6 +84,25 @@ try {
   // Leave the site so the session closes, then inspect the DB from the dashboard.
   await dash.bringToFront();
   await sleep(1500);
+  const experiment = await dash.evaluate(async () => {
+    const m = await import(chrome.runtime.getURL('src/shared/db.js'));
+    return { activity: await m.getAll('activity'), checkins: await m.getAll('checkins') };
+  });
+  assert.equal(experiment.checkins.length, 1);
+  const [label] = experiment.checkins;
+  assert.equal(label.attention, 'drifting');
+  assert.equal(label.trigger, 'long-sitting');
+  assert.equal(label.wantStop, true);
+  assert.equal(label.dismissed, false);
+  assert.ok(label.ts >= label.promptedAt && label.ts < label.promptedAt + 20000);
+  assert.ok(experiment.activity.some((a) => a.focused && a.visibility === 'visible' && a.scrollPx === 0 && a.clicks === 0 && a.keys === 0));
+  assert.ok(experiment.activity.some((a) => a.scrollDownPx > 0 && a.scrollUpPx < 0 && a.reversals > 0 && a.viewportDistance > 0));
+  assert.ok(experiment.activity.some((a) => a.burstCount > 0 && a.maxPauseMs >= 180));
+  const latest = experiment.activity.at(-1).id;
+  await yt.evaluate(() => { scrollBy(0, 100); document.body.click(); });
+  await sleep(5500);
+  assert.equal(await dash.evaluate(async () => (await (await import(chrome.runtime.getURL('src/shared/db.js'))).getAll('activity')).at(-1).id), latest);
+  console.log('PASS Chrome check-in answer, optional stop toggle, scroll bursts, idle heartbeats, and background gating');
   const db = await dash.evaluate(async () => {
     const m = await import(chrome.runtime.getURL('src/shared/db.js'));
     const sessions = await m.getAll('sessions');
@@ -101,6 +137,8 @@ try {
 
   await dash.reload({ waitUntil: 'load' });
   await sleep(1500);
+  assert.match(await dash.$eval('.checkinMarker title', (title) => title.textContent), /drifting · wanted to stop/);
+  console.log('PASS dashboard check-in marker');
   const ui = await dash.evaluate(() => ({ tiles: document.querySelector('#tiles').innerText.replace(/\n+/g, ' | '), sessions: document.querySelector('#sessions').innerText.replace(/\n+/g, ' | ').slice(0, 300), detailHidden: document.querySelector('#detail').hidden, chartPaths: document.querySelectorAll('#moodChart svg *').length, banner: document.querySelector('#cameraBanner').hidden }));
   console.log('ui', JSON.stringify(ui));
   // player: viewer, scrub, hover tooltip without images, play

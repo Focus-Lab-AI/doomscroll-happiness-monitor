@@ -1,6 +1,6 @@
 import * as db from '../shared/db.js';
 import { moodOf, moodEmoji } from '../shared/mood.js';
-import { getSettings } from '../shared/settings.js';
+import { DEFAULT_SITTING, getSettings, saveSettings } from '../shared/settings.js';
 import { fmtDuration, fmtMood, fmtTime, dayKey } from '../shared/format.js';
 import * as I from '../shared/insights.js';
 
@@ -11,7 +11,7 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const WEEKDAYS_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const LOW_N = 30; // buckets with fewer mood frames than this are drawn faded
 
-const DEFAULTS = { range: '7d', custom: null, excluded: [], days: 'all', tod: 'all', source: null, timeMode: 'stack', heat: 'time', minute: 'chg', doomMin: 30, gapMin: 10, sort: { key: 'ms', dir: -1 } };
+const DEFAULTS = { range: '7d', custom: null, excluded: [], days: 'all', tod: 'all', source: null, timeMode: 'stack', heat: 'time', minute: 'chg', ...DEFAULT_SITTING, sort: { key: 'ms', dir: -1 } };
 const state = { ...DEFAULTS };
 try { Object.assign(state, JSON.parse(localStorage.getItem('insights') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('insights', JSON.stringify(state)); } catch {} };
@@ -25,6 +25,13 @@ let cur = null; // last computed data, reused on resize
 // ---------------- boot ----------------
 async function init() {
   try { const st = await getSettings(); minSessionMs = st.minSessionMs ?? 60000; if (!state.source) state.source = st.moodSource || 'valence'; } catch { state.source ||= 'valence'; }
+  const { settings } = await chrome.storage.local.get('settings');
+  const thresholds = {};
+  for (const key of ['doomMin', 'gapMin']) {
+    if (settings?.[key] != null) state[key] = settings[key];
+    else if (state[key] !== DEFAULTS[key]) thresholds[key] = state[key];
+  }
+  if (Object.keys(thresholds).length) await saveSettings(thresholds);
   bindTabs('#rangeTabs', 'range', (v) => { state.range = v; if (v === 'custom' && !state.custom) { const r = I.rangeBounds('7d'); state.custom = { from: dayKey(new Date(r.start)), to: dayKey(new Date(r.end - 1)) }; } });
   bindTabs('#sourceTabs', 'source', (v) => { state.source = v; });
   bindTabs('#timeTabs', 'mode', (v) => { state.timeMode = v; }, true);
@@ -32,7 +39,13 @@ async function init() {
   bindTabs('#minuteTabs', 'mode', (v) => { state.minute = v; }, true);
   for (const [sel, key] of [['#daysSel', 'days'], ['#todSel', 'tod'], ['#doomSel', 'doomMin'], ['#gapSel', 'gapMin']]) {
     $(sel).value = String(state[key]);
-    $(sel).addEventListener('change', (e) => { state[key] = key.endsWith('Min') ? Number(e.target.value) : e.target.value; save(); render(); });
+    $(sel).addEventListener('change', async (e) => {
+      const threshold = key.endsWith('Min');
+      state[key] = threshold ? Number(e.target.value) : e.target.value;
+      save();
+      if (threshold) await saveSettings({ [key]: state[key] });
+      render();
+    });
   }
   for (const id of ['#fromDate', '#toDate']) $(id).addEventListener('change', () => { state.custom = { from: $('#fromDate').value, to: $('#toDate').value }; save(); render(); });
   $('#sitesAll').addEventListener('click', () => { state.excluded = []; save(); render(); });
