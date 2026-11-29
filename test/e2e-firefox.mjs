@@ -30,7 +30,8 @@ setInterval(async () => {
   const badge = await chrome.browserAction.getBadgeText({});
   const report = { origin: location.origin, ...session, ...local, capture, badge,
     sessions: sessions.map((s) => ({ domain: s.domain, open: !!s.open, dur: (s.endedAt || Date.now()) - s.startedAt })),
-    frames: frames.length, screens: frames.filter((f) => f.screen).length, backend: frames[0]?.backend, inferMs: frames.map((f) => f.inferMs) };
+    frames: frames.length, eyeFps: frames.find((f) => f.signals?.eyeStats?.samples > 0)?.signals.samplingFps,
+    screens: frames.filter((f) => f.screen).length, backend: frames[0]?.backend, inferMs: frames.map((f) => f.inferMs) };
   fetch('http://127.0.0.1:${PORT}/', { method: 'POST', body: JSON.stringify(report) }).catch(() => {});
 }, 2000);
 `);
@@ -56,7 +57,7 @@ try {
   page.on('pageerror', (e) => console.log('[tracked page error]', e.message));
   await mockTrackedPage(page);
   await page.goto('https://www.youtube.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => console.log('yt nav', e.message));
-  const during = await until((r) => r.frames >= 3 && r.capture[0]?.state === 'minimized', 60000);
+  const during = await until((r) => r.frames >= 3 && r.eyeFps > 0 && r.capture[0]?.state === 'minimized', 60000);
   console.log('during', JSON.stringify(during));
   await page.goto('https://example.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => console.log('nav', e.message));
   const after = await until((r) => !r.state?.current && !r.capture.length && r.sessions.length && !r.sessions[0].open, 60000);
@@ -66,6 +67,7 @@ try {
     'badge shows REC': during?.badge === 'REC',
     'capture window minimized while recording': during?.capture?.[0]?.state === 'minimized',
     'frames stored': during?.frames >= 3,
+    'stored eye aggregates': during?.eyeFps > 0,
     'no camera error': !during?.cameraError,
     'session closed after leaving': after?.sessions?.[0]?.open === false && !after?.state?.current,
     'capture window closed after leaving': after?.capture?.length === 0,

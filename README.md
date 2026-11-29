@@ -24,7 +24,7 @@ content script (src/content) ─────┤ scroll px / clicks / keys every 
 - **Capture + inference** (`src/offscreen/offscreen.js`): Chrome's offscreen-document API owns the camera. Each frame goes through three local models:
   - `@vladmandic/face-api` tiny face detector + 7-class expression net (tfjs WebGL, ~0.5 MB) gives the face box and the classic 7 probabilities.
   - **HSEmotion `enet_b0_8_va_mtl`** (EfficientNet-B0 trained on AffectNet, 16 MB ONNX, run with ONNX Runtime Web on multi-threaded WASM, ~14 ms/frame) gives 8 probabilities plus **valence and arousal**.
-  - **MediaPipe Face Landmarker** (3.6 MB, GPU) samples the video continuously at 10 fps and aggregates per interval: blink rate, brow furrow, lip press, looking-away share, jaw open, eye squint, smile, head yaw/pitch/roll, face presence.
+  - **MediaPipe Face Landmarker** (3.6 MB, GPU with CPU fallback) targets 20 samples/s while the tracked tab is active. Each frame records the achieved rate, blink rate and duration, eye closure (PERCLOS proxy), relative iris dispersion and gaze shifts, head motion, interocular span, facial activity and jaw-opening events, along with the original face signals. Blink duration and eye closure are unavailable below 15 samples/s. These are experimental measurements, not diagnoses, calibrated gaze or emotion labels.
   See `docs/research-emotion-models.md` for the benchmark and the reasoning. The camera is released the moment the session ends.
 - **Mood score** (`src/shared/mood.js`): one number in [-1, +1]. By default it is HSEmotion's **valence**; the alternative source is the face-api formula `happy + 0.3·surprised − sad − angry − disgusted − 0.7·fearful`. Both are stored on every frame, and the dashboard can switch the mood line between them for any session. Per session it reports the average, the first-third vs last-third delta (the "trend"), and a least-squares slope per minute.
 - **Page screenshots** (`captureScreenFor` in `src/background.js`): at each webcam frame the worker also grabs the visible tab with `chrome.tabs.captureVisibleTab`, downscales it (480 px wide by default, ~25-40 KB JPEG) and stores it next to the frame with the page title and URL. This is why the manifest asks for `<all_urls>`: Chrome only allows tab capture with that permission, even though the code only captures on tracked sites. Turn it off in Settings if you don't want screenshots kept.
@@ -104,6 +104,8 @@ Sites added to the list get the activity counter registered automatically.
 | `activity` | `sessionId, ts, scrollPx, clicks, keys` |
 
 Thumbnails and screenshots are kept by default so other local models can be run over past frames later and so timelapses can be exported; turn either off in Settings if you would rather keep only the scores. Expect roughly 40-60 MB per hour of scrolling with both on at default sizes.
+
+Camera rows include additive statistics in `frames.signals.eyeStats` so analyses can pool samples rather than average per-frame rates or deviations. `eyeFeaturesForWindow(frames, sessionId, startMs, endMs)` in `src/shared/eye-features.js` accepts epoch milliseconds and pools complete same-session buckets ending before `endMs`; partial buckets and older frames without eye statistics are ignored. For pre-check-in analysis pass the two minutes before the prompt, not the time it was answered.
 
 ## Roadmap ideas
 

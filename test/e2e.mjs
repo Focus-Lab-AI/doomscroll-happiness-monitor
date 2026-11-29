@@ -1,6 +1,7 @@
 // Loads the extension in headless Chrome with a fake webcam, visits a tracked site,
 // and checks that a session + frames land in IndexedDB and the dashboard renders.
 import puppeteer from 'puppeteer';
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -113,6 +114,8 @@ try {
     return { sessions: sessions.map(({ id, domain, startedAt, endedAt, open }) => ({ domain, dur: (endedAt || Date.now()) - startedAt, open: !!open })), frames: frames.length, hse: frames.map((f) => f.hse ? 'y' : (f.hse === null ? 'null' : 'undef')).join(''), hseSample: withHse ? { valence: +withHse.hse.valence.toFixed(2), arousal: +withHse.hse.arousal.toFixed(2), dominant: withHse.hse.dominant, ms: withHse.hse.ms, mood: +withHse.mood.toFixed(2) } : null, signalsFull: last?.signals ? Object.fromEntries(Object.entries(last.signals).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(2) : v])) : null, signals: last?.signals ? { samples: last.signals.samples, faceSamples: last.signals.faceSamples, windowMs: last.signals.windowMs, blinkRate: last.signals.blinkRate } : last?.signals, faceFrames: frames.filter((f) => f.faceFound).length, thumbs: frames.filter((f) => f.thumb).length, screens: frames.filter((f) => f.screen).length, screenKB: frames.filter((f) => f.screen).map((f) => Math.round(f.screen.size / 1024)), pageTitle: frames.find((f) => f.pageTitle)?.pageTitle, inferMs: frames.map((f) => f.inferMs), backend: frames[0]?.backend, activity: activity.length, scroll: activity.reduce((a, x) => a + x.scrollPx, 0) };
   });
   console.log('db', JSON.stringify(db));
+  assert.ok(db.signalsFull?.eyeStats?.samples > 0 && db.signalsFull.samplingFps > 0, 'stored eye aggregates have measured samples');
+  console.log('PASS stored eye aggregates');
   console.log('screenError', JSON.stringify(await worker.evaluate(() => chrome.storage.local.get('screenError'))));
   console.log('modelInfo', JSON.stringify(await worker.evaluate(() => chrome.storage.local.get('modelInfo'))));
   console.log('offscreen isolated', JSON.stringify(await worker.evaluate(async () => { try { return await chrome.runtime.sendMessage({ target: 'offscreen', type: 'ping' }); } catch (e) { return String(e); } })));
