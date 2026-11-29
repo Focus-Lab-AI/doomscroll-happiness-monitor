@@ -403,7 +403,10 @@ function renderMoodChart(container, frames, session, row, bands = null) {
 
 const SIGNAL_DEFS = [
   { key: 'arousal', label: 'Arousal', hint: 'HSEmotion · −1 calm … +1 activated', min: -1, max: 1, get: (f) => f.hse?.arousal, fmt: (v) => fmtMood(v, true) },
-  { key: 'blinkRate', label: 'Blink rate', hint: 'blinks per minute · low = absorbed, high = fatigue/stress', min: 0, max: null, get: (f) => f.signals?.blinkRate, fmt: (v) => v.toFixed(0) + '/min' },
+  { key: 'blinkRate', label: 'Blink rate', hint: 'estimated blinks per minute', min: 0, max: null, get: (f) => f.signals?.blinkRate, fmt: (v) => v.toFixed(0) + '/min' },
+  { key: 'meanBlinkDurationMs', label: 'Blink duration', hint: 'mean duration of completed blinks · requires at least 15 samples/sec', min: 0, max: null, get: (f) => f.signals?.meanBlinkDurationMs, fmt: (v) => v.toFixed(0) + ' ms' },
+  { key: 'perclos', label: 'Eye closure', hint: 'share of tracked face time with both eyes estimated at least 80% closed · requires 15 samples/sec', min: 0, max: 1, get: (f) => f.signals?.perclos, fmt: (v) => (100 * v).toFixed(0) + '%' },
+  { key: 'samplingFps', label: 'Face sampling', hint: 'achieved MediaPipe samples per second', min: 0, max: null, get: (f) => f.signals?.samplingFps, fmt: (v) => v.toFixed(0) + ' fps' },
   { key: 'browDown', label: 'Brow furrow', hint: 'browDown blendshape · concentration or tension', min: 0, max: 1, get: (f) => f.signals?.browDown, fmt: (v) => (100 * v).toFixed(0) + '%' },
   { key: 'mouthPress', label: 'Lip press', hint: 'mouthPress blendshape · tension', min: 0, max: 1, get: (f) => f.signals?.mouthPress, fmt: (v) => (100 * v).toFixed(0) + '%' },
   { key: 'lookAway', label: 'Looking away', hint: 'share of samples with head turned or eyes down', min: 0, max: 1, get: (f) => f.signals?.lookAway, fmt: (v) => (100 * v).toFixed(0) + '%' },

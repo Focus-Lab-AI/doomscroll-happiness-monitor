@@ -43,12 +43,13 @@ async function handle(msg) {
       if (state.capturing && state.sessionId === msg.sessionId) {
         state.active = msg.active !== false;
         state.opts = { ...state.opts, ...msg };
+        updateSignals();
         return { capturing: true };
       }
       if (state.starting && state.startingFor === msg.sessionId) {
+        state.active = msg.active !== false;
         state.opts = { ...state.opts, ...msg };
         await state.starting;
-        state.active = msg.active !== false;
         return { capturing: state.capturing };
       }
       state.startingFor = msg.sessionId;
@@ -57,6 +58,7 @@ async function handle(msg) {
       return { capturing: state.capturing };
     case 'set-active':
       state.active = !!msg.active;
+      updateSignals();
       return;
     case 'stop-capture':
       await stopCapture();
@@ -133,8 +135,14 @@ async function startCapture(msg) {
   await video.play().catch(() => {});
   state.capturing = true;
   send({ type: 'capture-started', sessionId: state.sessionId });
-  if (state.opts.signals) startSignals(video, 10).catch((e) => send({ type: 'model-error', model: 'signals', message: String(e?.message || e) }));
+  updateSignals();
   state.timer = setTimeout(tick, 1200); // let auto-exposure settle before the first frame
+}
+
+function updateSignals() {
+  if (state.capturing && state.active && state.opts.signals) {
+    startSignals(video).catch((e) => send({ type: 'model-error', model: 'signals', message: String(e?.message || e) }));
+  } else stopSignals();
 }
 
 async function stopCapture() {
@@ -156,6 +164,7 @@ async function tick() {
 
 async function captureOne() {
   state.busy = true;
+  const { sessionId } = state;
   try {
     const w = video.videoWidth, h = video.videoHeight;
     if (!w || !h) return;
@@ -199,8 +208,6 @@ async function captureOne() {
       hseLoad().then(() => { state.hseReady = true; }).catch(() => {});
     }
     const mood = state.opts.moodSource === 'valence' && hse ? hse.valence : computeMood(expressions);
-    const signals = state.opts.signals ? takeSignals() : null;
-
     let thumb = null;
     if (state.opts.storeThumbnails) {
       const tw = Math.max(48, state.opts.thumbSize || 160), th = Math.round(tw * h / w);
@@ -209,11 +216,13 @@ async function captureOne() {
       thumb = await new Promise((r) => thumbCanvas.toBlob(r, 'image/jpeg', 0.7));
     }
 
+    if (!state.capturing || !state.active || state.sessionId !== sessionId) return;
+    const ts = Date.now();
+    const signals = state.opts.signals ? takeSignals(ts) : null;
     const rec = {
-      sessionId: state.sessionId, ts: Date.now(), faceFound, score, detector,
+      sessionId, ts, faceFound, score, detector,
       box, expressions, mood, dominant, thumb, inferMs, backend: state.backend, hse, signals,
     };
-    if (!state.capturing) return; // stopped while we were inferring
     const frameId = await db.add('frames', rec);
     send({ type: 'frame', frameId, sessionId: rec.sessionId, ts: rec.ts, faceFound: rec.faceFound, mood, dominant, inferMs, valence: hse?.valence ?? null, arousal: hse?.arousal ?? null, hseMs: hse?.ms ?? null, blinkRate: signals?.blinkRate ?? null });
   } finally {
