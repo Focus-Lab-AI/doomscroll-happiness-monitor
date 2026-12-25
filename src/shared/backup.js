@@ -129,11 +129,32 @@ async function writeBatch(batch) {
   });
 }
 
+async function clearPartial(ids) {
+  const d = await db.openDB();
+  const tx = d.transaction('sessions', 'readwrite');
+  const store = tx.objectStore('sessions');
+  for (const id of ids) {
+    const req = store.get(id);
+    req.onsuccess = () => {
+      if (!req.result) return;
+      const { importPartial, ...session } = req.result;
+      store.put(session);
+    };
+  }
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error || new Error('Import transaction aborted'));
+  });
+}
+
 // Merges a backup file into this browser's data. Sessions that already exist here (same id) are left alone,
 // along with their dependent rows, so importing the same file twice does not duplicate anything. Dependent rows
 // get fresh ids to avoid collisions. Settings are restored only if none are saved yet.
+// Sessions carry importPartial until the whole file has been read. If an import is cut short (truncated file,
+// storage quota, closed tab), what was read stays visible, and the next import replaces those sessions
+// instead of skipping them with rows missing.
 export async function importBackup(file, onProgress) {
-  const existing = new Set((await db.getAll('sessions')).map((s) => s.id));
+  const existing = new Map((await db.getAll('sessions')).map((s) => [s.id, s]));
   const imported = new Set();
   const openEnd = new Map(); // sessions that were still open when exported -> last observed time
   const result = { sessions: 0, frames: 0, activity: 0, checkins: 0, skippedSessions: 0, settingsRestored: false, complete: false, exportedAt: null };
@@ -149,9 +170,12 @@ export async function importBackup(file, onProgress) {
       const { settings } = await chrome.storage.local.get('settings');
       if (!settings) { await chrome.storage.local.set({ settings: v }); result.settingsRestored = true; }
     } else if (t === 'sessions') {
-      if (existing.has(v.id)) { result.skippedSessions++; continue; }
+      const here = existing.get(v.id);
+      if (here && !here.importPartial) { result.skippedSessions++; continue; }
+      if (here) await db.deleteSession(v.id); // left over from an interrupted import
       if (v.open || v.endedAt == null) { openEnd.set(v.id, v.startedAt); delete v.open; }
       imported.add(v.id);
+      v.importPartial = true;
       batch.push({ store: 'sessions', value: v });
       result.sessions++;
     } else if (t === 'frames' || t === 'activity' || t === 'checkins') {
@@ -172,6 +196,7 @@ export async function importBackup(file, onProgress) {
   }
   await flush();
   for (const [id, endedAt] of openEnd) await db.update('sessions', id, { endedAt });
+  if (result.complete) await clearPartial(imported);
   onProgress?.({ done: file.size, total: file.size });
   return result;
 }

@@ -34,7 +34,7 @@ try {
         const screen = f % 5 === 0 ? null : new Blob([new Uint8Array(20000 + f).fill((s + f) % 253)], { type: 'image/jpeg' });
         await m.add('frames', { sessionId: id, ts: sess.startedAt + f * 3000, faceFound: true, score: 0.9, box: { x: 1, y: 2, w: 3, h: 4 }, expressions: { happy: 0.5, sad: 0.1 }, mood: 0.4, dominant: 'happy', thumb, screen, inferMs: 12, pageUrl: 'https://reddit.com/x', pageTitle: 'p' + f });
       }
-      for (let a = 0; a < 5; a++) await m.add('activity', { sessionId: id, ts: sess.startedAt + a * 10000, scrollPx: a * 100, clicks: a, keys: 0 });
+      for (let a = 0; a < 130; a++) await m.add('activity', { sessionId: id, ts: sess.startedAt + a * 900, scrollPx: a * 100, clicks: a, keys: 0 });
       await m.add('checkins', { sessionId: id, domain: sess.domain, promptedAt: sess.startedAt + 60000,
         ts: sess.startedAt + 62000, attention: 'drifting', dismissed: false, wantStop: true, trigger: 'random' });
     }
@@ -53,7 +53,7 @@ try {
     return { sessions, frames, activity, checkins };
   });
   const before = await snapshot();
-  check(before.frames.length === 160 && before.activity.length === 20, 'seeded 160 frames, 20 activity rows');
+  check(before.frames.length === 160 && before.activity.length === 520, 'seeded 160 frames, 520 activity rows');
   check(before.checkins.length === 4, 'seeded four check-ins');
 
   // Export through the button (no save picker -> download path), reading the bytes back out of the page.
@@ -129,6 +129,20 @@ try {
   await page.evaluate(async () => { const m = await import(chrome.runtime.getURL('src/shared/db.js')); await m.clearAll(); });
   st = await doImport(cut);
   check(/Failed: Backup file is truncated|WARNING/.test(st), 'truncated file reported: ' + st);
+
+  // Cut near the end, after the first batch of 500 records has been written: sessions exist but rows are missing.
+  // Importing the good file afterwards must restore everything, without duplicates.
+  fs.writeFileSync(cut, fs.readFileSync(file).subarray(0, size - 300));
+  await page.evaluate(async () => { const m = await import(chrome.runtime.getURL('src/shared/db.js')); await m.clearAll(); });
+  st = await doImport(cut);
+  const partial = await snapshot();
+  check(/^Failed/.test(st) && partial.sessions.length === 4 && partial.activity.length < 520, `interrupted import kept ${partial.sessions.length} sessions, ${partial.activity.length} of 520 activity rows`);
+  st = await doImport(file);
+  check(/Imported 4 sessions, 160 frames/.test(st), 'retry after interrupted import: ' + st);
+  check(JSON.stringify(norm(await snapshot())) === JSON.stringify(norm(before)), 'retry restores all data, no duplicates or leftover markers');
+  st = await doImport(file);
+  check(/4 sessions already here were skipped/.test(st), 'import after a completed retry is skipped: ' + st);
+
   const junk = path.join(tmp, 'junk.dhmbak');
   fs.writeFileSync(junk, '{"sessions":[]}');
   st = await doImport(junk);
